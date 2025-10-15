@@ -1,0 +1,128 @@
+//@version=6
+indicator("Session Indicator", overlay=true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500)
+
+// ---------------------------------------- Inputs --------------------------------------------------
+var g_SETTINGS = "⚙️ General Settings"
+var g_KZ       = "Killzones"
+
+// --- General Settings ---
+max_days = input.int(5, "Session Drawing Limit", 1, group = g_SETTINGS, tooltip = "The number of recent sessions to keep on the chart.")
+tf_limit = input.timeframe("60", "Timeframe Limit", group = g_SETTINGS, tooltip = "Drawings will not appear on timeframes greater than or equal to this.")
+gmt_tz = input.string("America/New_York", "Timezone", group = g_SETTINGS, tooltip = "Enter a valid IANA timezone name, e.g., 'America/New_York', 'Europe/London', 'Asia/Tokyo'")
+
+
+// --- Killzones ---
+show_kz      = input.bool(true, "Show Killzone Boxes", inline = "KZ", group = g_KZ)
+show_kz_text = input.bool(true, "Display Text", inline = "KZ", group = g_KZ)
+
+use_asia = input.bool(true, "Asia", inline = "ASIA", group = g_KZ)
+asia     = input.session("2000-0000", "", inline = "ASIA", group = g_KZ)
+as_color = input.color(color.new(#ff0080, 80), "", inline = "ASIA", group = g_KZ)
+
+use_london = input.bool(true, "London", inline = "LONDON", group = g_KZ)
+london     = input.session("0200-0500", "", inline = "LONDON", group = g_KZ)
+lo_color   = input.color(color.new(#00e676, 80), "", inline = "LONDON", group = g_KZ)
+
+use_nyam = input.bool(true, "NY AM", inline = "NYAM", group = g_KZ)
+nyam     = input.session("0930-1100", "", inline = "NYAM", group = g_KZ)
+na_color = input.color(color.new(#2196f3, 80), "", inline = "NYAM", group = g_KZ)
+
+
+// ---------------------------------------- Types --------------------------------------------------
+type kz
+    string  _title
+    color   _color
+    box[]   _box
+    line[]  _hi_line
+    line[]  _lo_line
+    label[] _hi_label
+    label[] _lo_label
+    bool[]  _hi_valid
+    bool[]  _lo_valid
+
+
+// ---------------------------------------- Variables & State Management --------------------------------------------------
+var as_kz = kz.new("Asia", as_color, array.new_box(), array.new_line(), array.new_line(), array.new_label(), array.new_label(), array.new_bool(), array.new_bool())
+var lo_kz = kz.new("London", lo_color, array.new_box(), array.new_line(), array.new_line(), array.new_label(), array.new_label(), array.new_bool(), array.new_bool())
+var na_kz = kz.new("NYAM", na_color, array.new_box(), array.new_line(), array.new_line(), array.new_label(), array.new_label(), array.new_bool(), array.new_bool())
+
+t_as = time(timeframe.period, asia, gmt_tz)
+t_lo = time(timeframe.period, london, gmt_tz)
+t_na = time(timeframe.period, nyam, gmt_tz)
+in_as_session = not na(t_as)
+in_lo_session = not na(t_lo)
+in_na_session = not na(t_na)
+
+// ---------------------------------------- Functions --------------------------------------------------
+f_del_kz_objects(kz _kz) =>
+    if array.size(_kz._box) > max_days
+        box.delete(array.pop(_kz._box))
+        line.delete(array.pop(_kz._hi_line))
+        line.delete(array.pop(_kz._lo_line))
+        label.delete(array.pop(_kz._hi_label))
+        label.delete(array.pop(_kz._lo_label))
+        array.pop(_kz._hi_valid)
+        array.pop(_kz._lo_valid)
+
+f_update_kz_in_session(kz _kz) =>
+    box.set_right(array.get(_kz._box, 0), bar_index)
+    box.set_top(array.get(_kz._box, 0), math.max(box.get_top(array.get(_kz._box, 0)), high))
+    box.set_bottom(array.get(_kz._box, 0), math.min(box.get_bottom(array.get(_kz._box, 0)), low))
+    
+    float session_high = box.get_top(array.get(_kz._box, 0))
+    float session_low = box.get_bottom(array.get(_kz._box, 0))
+
+    line.set_xy1(array.get(_kz._hi_line, 0), line.get_x1(array.get(_kz._hi_line, 0)), session_high)
+    line.set_xy2(array.get(_kz._hi_line, 0), bar_index, session_high)
+    line.set_xy1(array.get(_kz._lo_line, 0), line.get_x1(array.get(_kz._lo_line, 0)), session_low)
+    line.set_xy2(array.get(_kz._lo_line, 0), bar_index, session_low)
+
+    if show_kz_text
+        label.set_xy(array.get(_kz._hi_label, 0), bar_index, session_high)
+        label.set_text(array.get(_kz._hi_label, 0), str.format("{0} H.", _kz._title))
+        label.set_xy(array.get(_kz._lo_label, 0), bar_index, session_low)
+        label.set_text(array.get(_kz._lo_label, 0), str.format("{0} L.", _kz._title))
+
+f_check_invalidation_out_session(kz kz_kz) =>
+    if array.size(kz_kz._box) > 0
+        for i = 0 to array.size(kz_kz._box) - 1
+            if array.get(kz_kz._hi_valid, i) and high > line.get_y1(array.get(kz_kz._hi_line, i))
+                array.set(kz_kz._hi_valid, i, false) 
+                if show_kz_text
+                    label.set_textcolor(array.get(kz_kz._hi_label, i), color.black)
+
+            if array.get(kz_kz._lo_valid, i) and low < line.get_y1(array.get(kz_kz._lo_line, i))
+                array.set(kz_kz._lo_valid, i, false)
+                if show_kz_text
+                    label.set_textcolor(array.get(kz_kz._lo_label, i), color.black)
+
+f_manage_kz(kz _kz, bool _in_session) =>
+    if _in_session and not _in_session[1]
+        color box_bgcolor = show_kz ? _kz._color : na
+        color label_textcolor = show_kz_text ? color.black : na
+        color line_color = color.new(_kz._color, 0)
+
+        array.unshift(_kz._box, box.new(bar_index, high, bar_index, low, border_color=box_bgcolor, bgcolor=box_bgcolor))
+        array.unshift(_kz._hi_line, line.new(bar_index, high, bar_index, high, color=line_color, style=line.style_solid))
+        array.unshift(_kz._lo_line, line.new(bar_index, low, bar_index, low, color=line_color, style=line.style_solid))
+        array.unshift(_kz._hi_label, label.new(bar_index, high, "", color=na, textcolor=label_textcolor, style=label.style_label_right, size = size.normal))
+        array.unshift(_kz._lo_label, label.new(bar_index, low, "", color=na, textcolor=label_textcolor, style=label.style_label_right, size = size.normal))
+        array.unshift(_kz._hi_valid, true)
+        array.unshift(_kz._lo_valid, true)
+        
+        f_del_kz_objects(_kz)
+    
+    if array.size(_kz._box) > 0 and _in_session
+        f_update_kz_in_session(_kz)
+    
+    f_check_invalidation_out_session(_kz)
+
+
+// ---------------------------------------- Core Logic --------------------------------------------------
+if timeframe.in_seconds() < timeframe.in_seconds(tf_limit)
+    if use_asia
+        f_manage_kz(as_kz, in_as_session)
+    if use_london
+        f_manage_kz(lo_kz, in_lo_session)
+    if use_nyam
+        f_manage_kz(na_kz, in_na_session)
